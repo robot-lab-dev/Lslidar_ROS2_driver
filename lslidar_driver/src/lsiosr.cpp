@@ -19,6 +19,8 @@ LSIOSR * LSIOSR::instance(std::string name, int speed, int fd)
 LSIOSR::LSIOSR(std::string port, int baud_rate, int fd):port_(port), baud_rate_(baud_rate), fd_(fd)
 {
   printf("port = %s, baud_rate = %d\n", port.c_str(), baud_rate);
+  rx_buf_len_ = 0;
+  rx_buf_pos_ = 0;
 }
 
 LSIOSR::~LSIOSR()
@@ -102,7 +104,7 @@ int LSIOSR::setOpt(int nBits, uint8_t nEvent, int nStop)
     newtio.c_cflag |= CSTOPB;
   /*设置等待时间和最小接收字符*/
   newtio.c_cc[VTIME] = 0;
-  newtio.c_cc[VMIN] = 0;
+  newtio.c_cc[VMIN] = 1;
   /*处理未接收字符*/
   tcflush(fd_, TCIFLUSH);
   /*激活新配置*/
@@ -126,66 +128,45 @@ int LSIOSR::read(unsigned char *buffer, int length, int timeout)
 
   int totalBytesRead = 0;
   int rc;
-  int unlink = 0;
-  unsigned char* pb = buffer;
 
-  if (timeout > 0)
+  while (totalBytesRead < length)
   {
-    rc = waitReadable(timeout);
-    if (rc <= 0)
+    // 缓冲空时，从内核大块读（避免小粒度读导致 USB 串口数据错乱）
+    if (rx_buf_pos_ >= rx_buf_len_)
     {
-      return (rc == 0) ? 0 : -1;
-    }
+      rx_buf_pos_ = 0;
+      rx_buf_len_ = 0;
 
-    int	retry = 3;
-    while (length > 0)
-    {
-      rc = ::read(fd_, pb, (size_t)length);
-
-      if (rc > 0)
-      {		
-        length -= rc;
-        pb += rc;
-        totalBytesRead += rc;
-
-        if (length == 0)
-        {
-          break;
-        }
-      }
-      else if (rc < 0)
+      if (timeout > 0)
       {
-        printf("error \n");
-        retry--;
-        if (retry <= 0)
+        rc = waitReadable(timeout);
+        if (rc <= 0)
         {
-          break;
+          return (rc == 0) ? 0 : -1;
         }
       }
-	  unlink++;
-      rc = waitReadable(20);
-	  if(unlink > 10)
-		  return -1;
-	  
+
+      rc = ::read(fd_, rx_buf_, sizeof(rx_buf_));
       if (rc <= 0)
       {
-        break;
+        if ((rc < 0) && (errno != EINTR) && (errno != EAGAIN))
+        {
+          printf("read error\n");
+          return -1;
+        }
+        return 0;
       }
+      rx_buf_len_ = rc;
     }
-  }
-  else
-  {
-    rc = ::read(fd_, pb, (size_t)length);
 
-    if (rc > 0)
-    {
-      totalBytesRead += rc;
-    }
-    else if ((rc < 0) && (errno != EINTR) && (errno != EAGAIN))
-    {
-      printf("read error\n");
-      return -1;
-    }
+    // 从缓冲复制请求的字节数
+    int n = rx_buf_len_ - rx_buf_pos_;
+    int remain = length - totalBytesRead;
+    if (n > remain)
+      n = remain;
+    memcpy(buffer + totalBytesRead, rx_buf_ + rx_buf_pos_, n);
+    rx_buf_pos_ += n;
+    totalBytesRead += n;
   }
 
   return totalBytesRead;
@@ -369,6 +350,8 @@ int LSIOSR::init()
 	if (0 < fd_)
 	{
 		error_code = 0;
+		int flags = fcntl(fd_, F_GETFL, 0);
+		fcntl(fd_, F_SETFL, flags & ~O_NONBLOCK);
 		setOpt(DATA_BIT_8, PARITY_NONE, STOP_BIT_1);//设置串口参数
 		//printf("open_port %s  OK !\n", port_.c_str());
 	}

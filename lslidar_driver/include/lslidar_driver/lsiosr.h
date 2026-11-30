@@ -82,6 +82,11 @@ private:
   int baud_rate_;
 
   int fd_;
+
+  // 接收缓冲区：大块读内核，逐字节返回，避免 USB 串口小粒度读导致数据错乱
+  unsigned char rx_buf_[512];
+  int rx_buf_len_;
+  int rx_buf_pos_;
 };
 }
 #endif
